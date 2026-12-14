@@ -128,6 +128,27 @@ so relevant symbols/sections appear even when the model never calls `search_code
 The gate is deliberately cheap to satisfy: a single `recall` call clears it for the
 rest of the session. It's fail-open — any error in the hook lets the tool through.
 
+## Background work and timed runs
+
+engram's indexing, capture and consolidation run in detached workers off the interactive
+path, each at the lowest CPU priority the platform offers. An index pass still embeds every
+file it reads and can load several cores for minutes, which slows a test suite, a benchmark
+or a paint budget started meanwhile. Each worker holds a single-flight lock in the data dir
+while it runs, so engram can say what is running without a process listing:
+
+```
+$ engram idle                 # exit 0 when no worker runs, 1 while one does
+busy: index-edit (pid 4242, 40 s)
+$ engram idle --wait          # wait for them, up to --timeout (default 600 s)
+waiting on: index-edit (pid 4242, 41 s)
+idle
+```
+
+The same `PreToolUse` guard notes it when a Bash command starts tests or a benchmark (`pytest`,
+`vitest`, `playwright`, `npm test`, `go test`, `cargo bench`, …) while a worker runs, with the
+`engram idle --wait` command to run: once per worker process a session, and nothing at all for
+other commands or while engram is idle.
+
 ## Layout
 
 ```
@@ -141,7 +162,7 @@ claude-engram/
     ├── bin/                            # hook entry points, CLI (engram), MCP server, daemon
     │   ├── recall_session_start.py     #   SessionStart — core memory + orientation + memory-first directive
     │   ├── recall_prompt.py            #   UserPromptSubmit — just-in-time recall
-    │   ├── prefer_memory.py            #   PreToolUse — memory-first guard (ENGRAM_ENFORCE)
+    │   ├── prefer_memory.py            #   PreToolUse — memory-first guard (ENGRAM_ENFORCE), and a note before a timed run while engram works
     │   ├── mark_consulted.py           #   PostToolUse — records that memory was consulted
     │   ├── index_edit.py               #   PostToolUse — re-index edited files
     │   ├── index_snapshot.py           #   PostToolUse — record page snapshots into the sensory register
@@ -208,6 +229,7 @@ session summary) at stop / session end / pre-compact.
 
 ```
 engram doctor              show resolved config, project identity, fact count and service health
+engram idle [--wait]       whether engram's background workers are idle (exit 0) or running (exit 1); --wait --timeout S waits for them
 engram capture             capture memory from stdin / --file / --transcript
 engram recall <query>      run a just-in-time recall query for the current project
 engram core                show the stable session-start memory block
