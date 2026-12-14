@@ -24,11 +24,13 @@ _EXT = {".md", ".markdown", ".mdx", ".mdc", ".py", ".ts", ".tsx", ".js", ".jsx",
 
 
 def _paths(data_dir) -> tuple[Path, Path]:
-    return Path(data_dir) / ".index-dirty", Path(data_dir) / ".index-edit.lock"
+    from core import background
+
+    return Path(data_dir) / ".index-dirty", background.lock_path(data_dir, "index-edit")
 
 
 def _run_worker() -> None:
-    from core import singleflight
+    from core import background, singleflight
     from core.config import get_config
     from core.index.indexer import index_file
     from core.ports.embedding import get_embedder
@@ -40,6 +42,7 @@ def _run_worker() -> None:
     with singleflight.held(lock) as mine:
         if not mine:
             return  # another worker is draining; our appended entries are in its queue
+        background.lower_priority()  # embedding a burst of edits can take several cores; give way
         store = embedder = None
         try:
             proc = Path(str(dirty) + ".proc")

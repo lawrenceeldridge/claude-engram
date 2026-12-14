@@ -3,6 +3,7 @@
 
 Subcommands:
   doctor      show resolved config, project identity and fact count
+  idle        whether engram's background workers are idle; --wait until they are, or --timeout
   capture     capture memory from stdin / --file / --transcript
   recall      run a just-in-time recall query for the current project
   core        show the stable session-start memory block
@@ -96,6 +97,33 @@ def cmd_doctor(args) -> int:
     for check in health.checks(cfg, store):  # the same checks the viewer's header shows
         print(f"health      : {check.state:<4}  {check.name:<13} {check.backend} — {check.detail}")
     store.close()
+    return 0
+
+
+# How often ``engram idle --wait`` reads the locks again.
+_IDLE_POLL_SECONDS = 1.0
+
+
+def cmd_idle(args) -> int:
+    """Exit 0 once no background worker runs, 1 while one does: at once, or with ``--wait`` at the
+    deadline. Read from the workers' own locks (``core.background``), never a process listing."""
+    import time
+
+    from core import background
+
+    data_dir = get_config().data_dir
+    deadline = time.monotonic() + max(0.0, args.timeout)
+    found = background.running(data_dir)
+    if found and args.wait:
+        print(f"waiting on: {background.describe(found)}", flush=True)
+        while found and time.monotonic() < deadline:
+            time.sleep(min(_IDLE_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+            found = background.running(data_dir)
+    if found:
+        waited = f" after {args.timeout:g} s" if args.wait else ""
+        print(f"busy{waited}: {background.describe(found)}")
+        return 1
+    print("idle")
     return 0
 
 
@@ -682,6 +710,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("doctor", help="show config and status")
     add_cwd(p)
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("idle", help="whether engram's background workers are idle (exit 0) or running (exit 1)")
+    p.add_argument("--wait", action="store_true", help="wait until they are idle, up to --timeout")
+    p.add_argument("--timeout", type=float, default=600, help="seconds --wait waits at most (default: 600)")
+    p.set_defaults(func=cmd_idle)
 
     p = sub.add_parser("capture", help="capture memory")
     add_cwd(p)

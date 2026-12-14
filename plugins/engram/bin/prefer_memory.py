@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse guard — steer toward memory/index before a broad search or a raw code read.
 
-Two behaviours, both fail-open:
+Three behaviours, all fail-open:
   * Grep / Glob / Task / search-y Bash — a once-per-session reminder to consult recall /
     search_code / search_docs before scanning. A Bash command counts only when it's a real
     filesystem search (rg/ag/ack, grep -r, find -name), not a stdin pipe filter — so the
@@ -9,6 +9,10 @@ Two behaviours, both fail-open:
     Bash bypassed the guard entirely.
   * Read of a large code file (>=4KB, no offset/limit) — suggest search_code + get_symbol
     instead of pulling the whole file.
+  * Bash that starts tests or a benchmark while one of engram's own background workers runs
+    (``core.background``) — say so, with ``engram idle --wait``, since an index pass can load
+    several cores and slow a timed run. Once per worker process a session; ordinary Bash, and
+    Bash while engram is idle, cost one regex and nothing more.
 
 Strength is set by ``ENGRAM_ENFORCE`` (default ``advisory``): ``off`` disables the guard;
 ``advisory`` only injects reminders and never blocks; ``strict`` turns the large-code-Read
@@ -51,6 +55,17 @@ _BASH_FIND_FLAGS = re.compile(r"-(?:i?name|i?path|regex)\b")
 # command once wiped the whole store, so gate it before it runs.
 _PLUGIN_UNINSTALL = re.compile(r"\bclaude\s+plugins?\s+(?:uninstall|remove)\b", re.I)
 _KEEP_DATA = re.compile(r"--keep-data\b")
+
+# A Bash command that starts a timed run — a test suite, a benchmark, a load test — whose readings
+# engram's own workers would slow. Lexical, like the search check: test runners by name, and a
+# package script, task runner or language tool asked to test or bench.
+_BASH_TIMED_RUN = re.compile(
+    r"\b(?:pytest|vitest|jest|mocha|playwright|tox|nox|hyperfine|k6|locust)(?![\w.-])"
+    r"|(?:^|\s)-m\s+unittest\b"
+    r"|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|bench|e2e)"
+    r"|\b(?:go|cargo)\s+(?:test|bench)\b"
+    r"|\b(?:just|make)\s+(?:test|bench)"
+)
 
 
 def _is_bash_search(command: str) -> bool:
@@ -171,6 +186,32 @@ def _uninstall_warning(tool: str, tool_input: dict) -> str | None:
     )
 
 
+def _background_notice(session: str, command: str) -> str | None:
+    """A note that engram's own background work is running, when ``command`` starts a timed run, or
+    None. Read from the workers' locks, not a process listing; noted once per worker process a
+    session, naming every worker running then. Fail-open: any error yields no note."""
+    try:
+        if not _BASH_TIMED_RUN.search(command):
+            return None
+        from _bootstrap import plugin_root
+
+        root = plugin_root()
+        from core import background
+        from core.config import get_config
+
+        found = background.running(get_config().data_dir)
+        fresh = [each for each in found if _once(session, f"busy-{each.worker}-{each.pid}")]
+        if not fresh:
+            return None
+        return (
+            f"claude-engram — its background work is running: {background.describe(found)}. It can load "
+            "several cores, so a timed run started now may read slow; to wait for it first, run "
+            f"`python3 {root / 'bin' / 'engram'} idle --wait`."
+        )
+    except Exception:
+        return None
+
+
 def _antipattern_warning(session: str, tool: str, tool_input: dict) -> str | None:
     """A capped warning naming catalogued anti-patterns relevant to this tool action, or None.
 
@@ -252,14 +293,19 @@ def main() -> int:
         _emit_context(uninstall)
         return 0
 
-    # Anti-pattern prevention: warn before an action that would repeat a catalogued mistake.
-    # Highest-value signal, so it takes priority over the search/read nudges (a hook emits one
-    # object). Fail-open and lexical-only — no embedding on the hot path.
+    # Anti-pattern prevention: warn before an action that would repeat a catalogued mistake; and
+    # before a timed run, say engram's own workers are running. Both take priority over the
+    # search/read nudges, joined in one context since a hook emits one object. Fail-open and
+    # lexical-only — no embedding on the hot path.
+    notes = []
     if tool in _ANTIPATTERN_TOOLS:
-        warning = _antipattern_warning(session, tool, tool_input)
-        if warning:
-            _emit_context(warning)
-            return 0
+        notes.append(_antipattern_warning(session, tool, tool_input))
+    if tool == "Bash":
+        notes.append(_background_notice(session, str(tool_input.get("command", ""))))
+    said = [note for note in notes if note]
+    if said:
+        _emit_context("\n\n".join(said))
+        return 0
 
     if tool == "Read":
         fp = tool_input.get("file_path", "")

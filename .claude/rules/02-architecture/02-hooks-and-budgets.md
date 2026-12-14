@@ -15,7 +15,7 @@ contracts. Wiring is in `plugins/engram/hooks/hooks.json`; entry points are in
 | `SessionStart` | `recall_session_start.py` | Inject stable project **core** + orientation + memory-first directive | Joins the cached prefix — read at ~0.1× on later turns |
 | `SessionStart` | `index_docs.py` | Auto-index the project (single-flight, file-capped) | Off the hot path |
 | `UserPromptSubmit` | `recall_prompt.py` | JIT recall — inject only facts clearing `min_sim` | Tail of context; tiny, per-prompt |
-| `PreToolUse` | `prefer_memory.py` | Memory-first guard (`ENGRAM_ENFORCE`) | Must be cheap; fail-open |
+| `PreToolUse` | `prefer_memory.py` | Memory-first guard (`ENGRAM_ENFORCE`); a note before a timed run (tests, a benchmark) while a background worker runs (`core/background.py`) | Must be cheap; fail-open: other Bash costs one regex, the note fires once per worker process |
 | `PostToolUse` | `mark_consulted.py`, `index_edit.py`, `credit_read.py` | Record that memory was consulted; re-index edited files; credit bounded reads of indexed files in the ledger | Off the hot path; fail-open |
 | `Stop` / `SessionEnd` / `PreCompact` | `capture.py` | Spawn **detached** capture worker | Fire-and-forget; zero interactive cost |
 

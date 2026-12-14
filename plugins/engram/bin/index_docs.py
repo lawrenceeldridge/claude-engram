@@ -38,7 +38,7 @@ def _run_worker(payload_path: str) -> None:
         except OSError:
             pass
 
-    from core import singleflight
+    from core import background, singleflight
     from core.config import get_config
     from core.index.indexer import index_project, tree_signature
     from core.ports.embedding import get_embedder
@@ -46,9 +46,10 @@ def _run_worker(payload_path: str) -> None:
     from core.store import Store
 
     cfg = get_config()
-    with singleflight.held(Path(cfg.data_dir) / ".index.lock") as mine:
+    with singleflight.held(background.lock_path(cfg.data_dir, "index")) as mine:
         if not mine:
             return  # another worker is already indexing — don't pile on
+        background.lower_priority()  # a pass embeds every changed file, on several cores; give way
         root = payload.get("cwd") or os.getcwd()
         project = resolve_project(root, cfg.markers, identity=cfg.identity, project_dir=cfg.project_dir)
         index_root = project["path"] or root

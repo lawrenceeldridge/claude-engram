@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from core import errlog, singleflight
+from core import background, errlog, singleflight
 from core.config import Config
 from core.ports.scorer import PurePythonScorer, get_scorer
 from core.store import Store
@@ -165,7 +165,7 @@ def capture_check(cfg: Config, store: Store, now: float | None = None) -> Check:
     is stuck (e.g. suspended)."""
     now = time.time() if now is None else now
     data_dir = Path(cfg.data_dir)
-    held = singleflight.holder(data_dir / ".capture.lock", now)
+    held = singleflight.holder(background.lock_path(data_dir, "capture"), now)
     if held and held[1] >= CAPTURE_STUCK_SECONDS:
         return Check("capture", "worker", "warn", f"pid {held[0]} has held the capture lock for {_ago(held[1])}")
     progress = store.newest_capture_progress()
@@ -191,7 +191,7 @@ def capture_check(cfg: Config, store: Store, now: float | None = None) -> Check:
 
 
 def consolidation_check(cfg: Config, now: float | None = None) -> Check:
-    held = singleflight.holder(Path(cfg.data_dir) / ".consolidate.lock", now)
+    held = singleflight.holder(background.lock_path(cfg.data_dir, "consolidate"), now)
     if held and held[1] >= CONSOLIDATION_STUCK_SECONDS:
         return Check("consolidation", "sleep pass", "warn", f"pid {held[0]} has been consolidating for {_ago(held[1])}")
     return Check("consolidation", "sleep pass", "ok", f"running for {_ago(held[1])}" if held else "idle")

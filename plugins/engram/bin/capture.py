@@ -119,7 +119,7 @@ def _run_worker(payload_path: str) -> None:
         except OSError:
             pass
 
-    from core import health, singleflight
+    from core import background, health, singleflight
     from core.config import get_config
     from core.ports.embedding import get_embedder
     from core.project import resolve_project
@@ -140,9 +140,10 @@ def _run_worker(payload_path: str) -> None:
     # "A capture was attempted" — before the lock, so a stuck or locked-out worker still marks it;
     # core.health compares it with cursor progress to tell "stalled" from "idle".
     _attempt(cfg, "request marker", lambda: (data_dir / health.CAPTURE_REQUESTED).touch())
-    with singleflight.held(data_dir / ".capture.lock") as mine:
+    with singleflight.held(background.lock_path(data_dir, "capture")) as mine:
         if not mine:
             return  # another capture worker is running; the cursor covers this delta next time
+        background.lower_priority()  # detached and latency-tolerant: give way to the turn's own work
         # Loaded only once the lock is ours: a pile-up of workers must not each load the model.
         embedder = get_embedder(cfg)
         store = Store(cfg.db_path)
@@ -153,7 +154,7 @@ def _run_worker(payload_path: str) -> None:
         # can delay the next consolidation, never a capture. Skipped if a pass is already running;
         # the next checkpoint consolidates. Each stage is deadline-bounded inside consolidate().
         if checkpoint:
-            with singleflight.held(data_dir / ".consolidate.lock") as mine:
+            with singleflight.held(background.lock_path(data_dir, "consolidate")) as mine:
                 if mine:
                     from core.consolidation import consolidate
 
